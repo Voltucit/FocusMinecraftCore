@@ -20,6 +20,7 @@ public static partial class FileDownloader
 
     private static async Task<ResponseLease> OpenResponseAsync(DownloadRequest request, HttpRequestMessage message, CancellationToken token)
     {
+        ResetAfterIdle();
         await NetworkSlots.WaitAsync(token).ConfigureAwait(false);
         try
         {

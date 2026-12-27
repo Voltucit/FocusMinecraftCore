@@ -45,6 +45,7 @@ public static partial class FileDownloader
         ArgumentOutOfRangeException.ThrowIfNegative(count);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxConcurrency);
         ArgumentNullException.ThrowIfNull(download);
+        ResetAfterIdle();
         return Parallel.ForEachAsync(Enumerable.Range(0, count), new ParallelOptions
         {
             MaxDegreeOfParallelism = Math.Min(maxConcurrency, MaximumConcurrency),
@@ -61,6 +62,19 @@ public static partial class FileDownloader
         });
     }
 
+    // 上一轮的网络状况不代表新任务。批次之间短暂停顿时保留已经找到的并发数。
+    private static void ResetAfterIdle()
+    {
+        if (NetworkConcurrency != 0 || Environment.TickCount64 - Volatile.Read(ref _sampleStart) < 15000) return;
+        lock (TuningLock)
+        {
+            long now = Environment.TickCount64;
+            if (_configuredConcurrency != 0 || now - _sampleStart < 15000 || !FileSlots.Idle || !NetworkSlots.Idle) return;
+            SetLimit(InitialConcurrency);
+            StartWindow(now, 0);
+        }
+    }
+
     private static void SetLimit(int limit)
     {
         FileSlots.Resize(limit);
@@ -70,7 +84,7 @@ public static partial class FileDownloader
 
     private static void StartWindow(long now, double rate)
     {
-        _sampleStart = now;
+        Volatile.Write(ref _sampleStart, now);
         _cpuMilliseconds = Environment.CpuUsage.TotalTime.TotalMilliseconds;
         _windowBytes = 0;
         _writes = _slowWrites = 0;
@@ -142,6 +156,7 @@ public static partial class FileDownloader
     {
         private readonly SemaphoreSlim _slots = new(DefaultConcurrency, MaximumConcurrency);
         private int _limit = DefaultConcurrency, _retiring;
+        public bool Idle => _slots.CurrentCount == _limit;
         public bool Saturated => _slots.CurrentCount <= _limit / 4;
         public Task WaitAsync(CancellationToken token) => _slots.WaitAsync(token);
 

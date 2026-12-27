@@ -44,7 +44,20 @@ var result = await FileDownloader.DownloadAsync(request, progress =>
 var results = await FileDownloader.DownloadManyAsync(requests);
 ```
 
-默认同时处理 4 个文件。要显示总体进度：
+默认每批同时处理 4 个文件。可将下载器设为自动调节，同时将批次上限提高到 128。
+
+```csharp
+FileDownloader.NetworkConcurrency = 0;
+var results = await FileDownloader.DownloadManyAsync(
+    requests, maxConcurrency: FileDownloader.MaximumConcurrency,
+    onProgress: p => Console.WriteLine($"活动文件 {p.ActiveFiles}，全局上限 {FileDownloader.CurrentNetworkConcurrency}"));
+```
+
+自动模式按逻辑处理器数量从 4 到 24 之间起步。下载器按约一秒的采样窗口观察实际收到并写入的数据，速度增长且名额不足时逐步增加并发。网络重试、限流、进程 CPU 占用偏高或磁盘写入持续变慢时会减少并发。空闲超过 15 秒后，新下载从初始值开始。已有文件校验不计入下载速度。
+
+手动指定上限可写 `FileDownloader.NetworkConcurrency = 16;`。该设置在进程内共享，批次自己的 `maxConcurrency` 仍然生效。调整上限不会取消已经开始的文件或分段。自动模式和手动模式都保留原有的请求重试和文件校验。
+
+要显示总体进度，可以这样写。
 
 ```csharp
 var results = await FileDownloader.DownloadManyAsync(
@@ -74,7 +87,7 @@ var results = await FileDownloader.DownloadManyAsync(
 
 同一文件有备用地址时，网络错误、停滞和下载内容校验失败会尝试下一个地址。最后一个来源的临时网络错误按 `MaxRetries` 有限重试。磁盘、权限、已有文件冲突和回调错误直接报告，不换源掩盖本地问题。
 
-大文件先用一个字节的 Range 请求确认支持范围。支持时按不重叠区间写入本次临时文件，全部完成后再次检查完整大小和 SHA-1；服务器忽略或拒绝分段时退回普通 GET。文件并发和分段共享最多 32 个在途文件请求。临时断线可在当前分段内从已收到的位置重试；不保存跨进程的断点记录。
+大文件先用一个字节的 Range 请求确认支持范围。支持时按不重叠区间写入本次临时文件，全部完成后再次检查完整大小和 SHA-1；服务器忽略或拒绝分段时退回普通 GET。文件并发和分段共用当前的网络请求上限，默认 32。临时断线可在当前分段内从已收到的位置重试；不保存跨进程的断点记录。
 
 `DownloadProgress.SourceHost` 和 `DownloadResult.SourceHost` 提供实际使用的下载主机，不包含 URL 查询参数；复用已有文件时为空。源表现只保存在当前进程内，不额外发起整文件测速。
 

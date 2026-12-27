@@ -879,6 +879,22 @@ public sealed record DownloadResult(
 }
 ```
 
+### FileDownloader 下载并发
+
+在 `FMCore.Downloads` 中，以下成员控制当前进程的批量文件与下载请求并发。
+
+```csharp
+public const int MaximumConcurrency = 128;
+public static int NetworkConcurrency { get; set; }
+public static int CurrentNetworkConcurrency { get; }
+public static Task ForEachDownloadAsync(int count, int maxConcurrency,
+    Func<int, CancellationToken, ValueTask> download, CancellationToken cancellationToken = default);
+```
+
+`NetworkConcurrency` 默认 32。设置为 0 启用自动调节，1 到 128 固定上限，其他值抛出 `ArgumentOutOfRangeException`。`CurrentNetworkConcurrency` 返回当前上限。下调时，已开始的请求正常结束。文件与分段共用网络请求名额。
+
+`ForEachDownloadAsync` 适用于需要逐文件处理异常的下载队列。它按索引 0 至 `count - 1` 调用 `download`，传入可取消的令牌。回调中使用 `DownloadAsync` 下载单个文件，避免嵌套等待同一批次的文件名额。负数个数、非正并发数和空回调分别会触发参数异常。失败或取消时等待在途回调退出。普通批量下载优先用 `DownloadManyAsync`，它还会提前检查重复目标。
+
 ### DownloadManyAsync 与 DownloadBatchProgress
 
 默认同时处理 4 个文件。`requests` 由调用方准备，结果与请求顺序对应。进度包含文件总数、完成数、当前活动数、字节百分比和近期速度；文件数量与字节百分比不一定一起增长。

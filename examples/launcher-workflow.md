@@ -5,9 +5,12 @@
 ## 新安装：安装后启动
 
 ```csharp
+using FMCore.Downloads;
 using FMCore.Installer;
 
-var installer = new MinecraftInstaller("1.21.10", ".minecraft");
+// 启动器启动时设置一次。固定并发可以把 0 改为 1 到 128 之间的数值。
+FileDownloader.NetworkConcurrency = 0;
+var installer = new MinecraftInstaller("1.21.10", ".minecraft", FileDownloader.MaximumConcurrency);
 var result = await installer.InstallAsync();
 ```
 
