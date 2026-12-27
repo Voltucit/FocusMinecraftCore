@@ -76,7 +76,9 @@ public static partial class FileDownloader
                             int wanted = (int)Math.Min(buffer.Length, end - position + 1);
                             int read = await ReadNetworkAsync(source, buffer.AsMemory(0, wanted), request, segmentToken).ConfigureAwait(false);
                             if (read == 0) throw new HttpIOException(HttpRequestError.ResponseEnded, "分段下载连接提前结束。");
+                            var writeStarted = Environment.TickCount64;
                             await RandomAccess.WriteAsync(output.SafeFileHandle, buffer.AsMemory(0, read), position, segmentToken).ConfigureAwait(false);
+                            ObserveWrite(read, writeStarted);
                             position += read;
                             lock (progressGate)
                             {
@@ -88,6 +90,7 @@ public static partial class FileDownloader
                     catch (Exception error) when (!segmentToken.IsCancellationRequested && error is not DownloadStalledException
                         && IsTransientDownloadError(error) && retries < request.MaxRetries)
                     {
+                        ObserveFailure(error);
                         // 重试本分段尚未收到的区间，不重新下载其他已完成分段。
                         await Task.Delay(GetRetryDelay(request, ++retries, error), segmentToken).ConfigureAwait(false);
                     }

@@ -10,7 +10,7 @@ public static partial class FileDownloader
     private static readonly HttpClient Client = new(new SocketsHttpHandler
     {
         ConnectTimeout = TimeSpan.FromSeconds(10),
-        MaxConnectionsPerServer = 32,
+        MaxConnectionsPerServer = MaximumConcurrency,
         PooledConnectionLifetime = TimeSpan.FromMinutes(10)
     })
     {
@@ -157,10 +157,12 @@ public static partial class FileDownloader
                         throw new SourceContentException(
                             "下载内容超过清单声明的大小。");
 
+                    var writeStarted = Environment.TickCount64;
                     await output.WriteAsync(
                         buffer.AsMemory(0, read),
                         token).ConfigureAwait(false);
 
+                    ObserveWrite(read, writeStarted);
                     hasher.AppendData(buffer, 0, read);
                     received += read;
 

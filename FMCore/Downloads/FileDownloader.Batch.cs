@@ -113,17 +113,11 @@ public static partial class FileDownloader
             ReportProgress();
         }
 
-        ParallelOptions options = new()
-        {
-            MaxDegreeOfParallelism = maxConcurrency,
-            CancellationToken = cancellationToken
-        };
-
         try
         {
-            await Parallel.ForEachAsync(
-                Enumerable.Range(0, items.Length),
-                options,
+            await ForEachDownloadAsync(
+                items.Length,
+                maxConcurrency,
                 async (index, token) =>
                 {
                     bool entered = false;
@@ -212,7 +206,7 @@ public static partial class FileDownloader
                             }
                         }
                     }
-                }).ConfigureAwait(false);
+                }, cancellationToken).ConfigureAwait(false);
         }
         catch
         {

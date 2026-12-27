@@ -6,8 +6,6 @@ namespace FMCore.Downloads;
 
 public static partial class FileDownloader
 {
-    // 文件并发和分段共享连接预算，不把 16 个文件扩大成无限制的连接数。
-    private static readonly SemaphoreSlim NetworkSlots = new(32, 32);
     private static readonly ConcurrentDictionary<string, SourceObservation> SourceObservations = new(StringComparer.OrdinalIgnoreCase);
     private sealed record SourceObservation(double Speed, DateTimeOffset? FailedAt);
     private sealed class DownloadStalledException(string message, Exception? inner = null) : TimeoutException(message, inner);

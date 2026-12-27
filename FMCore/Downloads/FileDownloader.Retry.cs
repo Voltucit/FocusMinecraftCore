@@ -56,6 +56,7 @@ public static partial class FileDownloader
                 catch (Exception error) when (!callbackFailed && !token.IsCancellationRequested
                     && error is HttpRequestException or HttpIOException or DownloadStalledException or SourceContentException)
                 {
+                    ObserveFailure(error);
                     ObserveSource(currentUrl, request.Size, watch.Elapsed, error);
                     if (sourceIndex + 1 < sources.Length)
                     {
