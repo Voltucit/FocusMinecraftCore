@@ -178,10 +178,15 @@ internal static partial class ResourceDownloadPlanner
                 source = FileDownloader.NormalizeRequest(new DownloadRequest
                 {
                     Url = "https://resources.download.minecraft.net/" + $"{hash[..2]}/{hash}",
-                    FilePath = AssetLayout.ResolveWithin(objectsDirectory, $"{hash[..2]}/{hash}"),
+                    // 两段均来自已验证的十六进制哈希。NormalizeRequest 会解析联接与符号链接。
+                    FilePath = Path.Combine(objectsDirectory, hash[..2], hash),
                     Size = size,
                     Sha1 = hash
                 });
+                // 用最终解析出的目标判断边界，不为每个对象重复遍历同一条目录链。
+                if (!PathSafety.IsWithin(source.FilePath, objectsDirectory)
+                    || PathSafety.Comparer.Equals(source.FilePath, objectsDirectory))
+                    throw new InvalidDataException("资源对象路径越出了目标目录。");
                 requests.Add(hash, source);
             }
             else if (source.Size != size)

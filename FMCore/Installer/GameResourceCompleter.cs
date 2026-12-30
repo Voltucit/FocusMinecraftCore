@@ -1,4 +1,5 @@
 using FMCore.Versions;
+using FMCore.Logger;
 using FMCore.Downloads;
 
 namespace FMCore.Installer;
@@ -105,6 +106,10 @@ public sealed class GameResourceCompleter
             ResourceCompletionStage.CompletingMetadata,
             "补全并校验资源索引与日志配置……");
 
+        // 不同整合包可能使用同名、不同内容的资源索引。先尝试本机已有版本，
+        // 随后仍走同一批校验，缺失、损坏或没有匹配备份时由下载器处理。
+        var restored = await TryRestoreIndexAsync(indexRequest, cancellationToken).ConfigureAwait(false);
+
         IReadOnlyList<DownloadResult> metadataResults =
             await FileDownloader.DownloadManyAsync(
                 metadata,
@@ -184,7 +189,7 @@ public sealed class GameResourceCompleter
             + mappingResults.Count(item => item.AlreadyPresent);
 
         ResourceFileBackup[] backups =
-            metadataResults
+            (restored == null ? metadataResults : metadataResults.Prepend(restored))
                 .Concat(assetResults)
                 .Concat(mappingResults)
                 .Where(item => item.BackupPath is not null)
@@ -212,6 +217,46 @@ public sealed class GameResourceCompleter
 
         return result;
     }
+
+    private static async Task<DownloadResult?> TryRestoreIndexAsync(
+        DownloadRequest index, CancellationToken token)
+    {
+        if (!index.ReplaceInvalidFiles) return null;
+        var issue = await GameFileChecker.InspectFileAsync("assetIndex", index.FilePath,
+            index.Size, index.Sha1, false, token).ConfigureAwait(false);
+        if (issue == null) return null;
+
+        var folder = new DirectoryInfo(Path.GetDirectoryName(index.FilePath)!);
+        if (!folder.Exists) return null;
+        string prefix = Path.GetFileName(index.FilePath) + ".fmcore-backup-";
+        try
+        {
+            foreach (var candidate in folder.EnumerateFiles(prefix + "*.bak"))
+            {
+                token.ThrowIfCancellationRequested();
+                if (!candidate.Name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                    || !candidate.Name.EndsWith(".bak", StringComparison.OrdinalIgnoreCase)
+                    || candidate.Name.Length != prefix.Length + 32 + 4
+                    || !Guid.TryParseExact(candidate.Name.AsSpan(prefix.Length, 32), "N", out _)
+                    || (candidate.Attributes & FileAttributes.ReparsePoint) != 0
+                    || candidate.Length != index.Size) continue;
+
+                // 可选备份不可读时继续尝试其他候选。正式写入失败仍需报告给调用方。
+                try
+                {
+                    if (await GameFileChecker.InspectFileAsync("assetIndex", candidate.FullName,
+                        index.Size, index.Sha1, false, token).ConfigureAwait(false) != null) continue;
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { continue; }
+
+                // 复制后的临时文件会再次校验，替换前保留原索引。
+                return await FileDownloader.CopyVerifiedAsync(candidate.FullName, index, token).ConfigureAwait(false);
+            }
+        }
+        catch (DirectoryNotFoundException) when (!folder.Exists) { return null; }
+        return null;
+    }
+
     private DownloadRequest ApplyPolicy(
         DownloadRequest request)
     {

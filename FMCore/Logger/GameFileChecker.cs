@@ -73,43 +73,53 @@ public sealed class GameFileChecker
         int checkedFiles = 0;
         int verifiedFiles = 0;
         int knownFiles = checked(binaries.Count + metadata.Count);
+        bool indexVerified = false;
         List<GameFileIssue> issues = [];
 
-        async Task<bool> CheckOneAsync(
-            string name, string path, long? size, string? sha1,
-            bool generated = false)
+        // 每次仅有少量文件流在读。以清单顺序交付进度和问题，调用方不必处理并发回调。
+        async Task CheckBatchAsync(int count, Func<int, CheckTarget> targetAt)
         {
-            GameFileIssue? issue = await InspectFileAsync(
-                name, path, size, sha1, generated, cancellationToken).ConfigureAwait(false);
+            if (count == 0) return;
+            var results = new (string? Path, GameFileIssue? Issue)[count];
+            var next = 0;
+            var options = new ParallelOptions
+            {
+                CancellationToken = cancellationToken,
+                MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount, 2, 8)
+            };
 
-            checkedFiles++;
-            if (issue is null)
-                verifiedFiles++;
-            else
-                issues.Add(issue);
-
-            Report(checkedFiles, knownFiles, path);
-            return issue is null;
+            await Parallel.ForAsync(0, count, options, async (i, token) =>
+            {
+                var file = targetAt(i);
+                var issue = await InspectFileAsync(file.Name, file.Path, file.Size, file.Sha1,
+                    file.Generated, token).ConfigureAwait(false);
+                lock (results)
+                {
+                    token.ThrowIfCancellationRequested();
+                    results[i] = (file.Path, issue);
+                    while (next < count && results[next].Path is { } path)
+                    {
+                        var problem = results[next++].Issue;
+                        // 基础文件清单紧跟客户端和依赖库的第一项是资源索引。
+                        if (checkedFiles == binaries.Count) indexVerified = problem == null;
+                        if (problem == null) verifiedFiles++;
+                        else issues.Add(problem);
+                        Report(++checkedFiles, knownFiles, path);
+                    }
+                }
+            }).ConfigureAwait(false);
         }
 
-        foreach (var file in binaries)
+        await CheckBatchAsync(knownFiles, i =>
         {
-            await CheckOneAsync(
-                file.Name, file.FilePath, file.DeclaredSize,
-                file.DeclaredSha1, file.IsLocallyGenerated).ConfigureAwait(false);
-        }
-
-        bool indexVerified = false;
-        for (int i = 0; i < metadata.Count; i++)
-        {
-            DownloadRequest request = metadata[i];
-            bool valid = await CheckOneAsync(
-                i == 0 ? "assetIndex" : "logging",
-                request.FilePath, request.Size, request.Sha1).ConfigureAwait(false);
-
-            if (i == 0)
-                indexVerified = valid;
-        }
+            if (i < binaries.Count)
+            {
+                var file = binaries[i];
+                return new(file.Name, file.FilePath, file.DeclaredSize, file.DeclaredSha1, file.IsLocallyGenerated);
+            }
+            var request = metadata[i - binaries.Count];
+            return new(i == binaries.Count ? "assetIndex" : "logging", request.FilePath, request.Size, request.Sha1);
+        }).ConfigureAwait(false);
 
         bool objectsEnumerated = false;
         if (indexVerified)
@@ -124,18 +134,12 @@ public sealed class GameFileChecker
             objectsEnumerated = true;
             knownFiles = checked(knownFiles + assets.Requests.Count + assets.Mappings.Count);
 
-            foreach (DownloadRequest request in assets.Requests)
+            await CheckBatchAsync(assets.Requests.Count + assets.Mappings.Count, i =>
             {
-                await CheckOneAsync(
-                    "assetObject", request.FilePath,
-                    request.Size, request.Sha1).ConfigureAwait(false);
-            }
-            foreach (AssetMapping mapping in assets.Mappings)
-            {
-                DownloadRequest request = mapping.Request;
-                await CheckOneAsync("assetMapping", request.FilePath,
-                    request.Size, request.Sha1).ConfigureAwait(false);
-            }
+                bool mapping = i >= assets.Requests.Count;
+                var request = mapping ? assets.Mappings[i - assets.Requests.Count].Request : assets.Requests[i];
+                return new(mapping ? "assetMapping" : "assetObject", request.FilePath, request.Size, request.Sha1);
+            }).ConfigureAwait(false);
         }
 
         Report(checkedFiles, knownFiles, null);
@@ -144,6 +148,8 @@ public sealed class GameFileChecker
             checkedFiles, verifiedFiles, objectsEnumerated,
             Array.AsReadOnly(issues.ToArray()));
     }
+
+    private readonly record struct CheckTarget(string Name, string Path, long? Size, string? Sha1, bool Generated = false);
 
     internal static async Task<GameFileIssue?> InspectFileAsync(
         string name,
