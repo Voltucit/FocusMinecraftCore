@@ -141,6 +141,8 @@ internal static partial class ResourceDownloadPlanner
             new(StringComparer.Ordinal);
 
         Dictionary<string, AssetMapping> mappings = new(PathSafety.Comparer);
+        // 仅在本次索引解析内复用 00..ff 目录。写入仍通过下载器重新解析目标。
+        Dictionary<string, string> buckets = new(StringComparer.Ordinal);
 
         foreach (var entry in entries)
         {
@@ -175,14 +177,30 @@ internal static partial class ResourceDownloadPlanner
 
             if (!requests.TryGetValue(hash, out DownloadRequest? source))
             {
-                source = FileDownloader.NormalizeRequest(new DownloadRequest
+                string prefix = hash[..2];
+                if (!buckets.TryGetValue(prefix, out var bucket))
                 {
-                    Url = "https://resources.download.minecraft.net/" + $"{hash[..2]}/{hash}",
-                    // 两段均来自已验证的十六进制哈希。NormalizeRequest 会解析联接与符号链接。
-                    FilePath = Path.Combine(objectsDirectory, hash[..2], hash),
+                    bucket = Path.Combine(objectsDirectory, prefix);
+                    var info = new DirectoryInfo(bucket);
+                    // objectsDirectory 已解析，两位前缀不能包含分隔符。链接或文件冲突交回通用检查。
+                    if (!info.Exists || (info.Attributes & FileAttributes.ReparsePoint) != 0)
+                        bucket = PathSafety.RequireDirectoryPath(bucket);
+                    if (!PathSafety.IsWithin(bucket, objectsDirectory))
+                        throw new InvalidDataException("资源对象目录越出了目标目录。");
+                    buckets.Add(prefix, bucket);
+                }
+                // 文件名是已验证的十六进制哈希。逐个检查叶节点，链接和目录走下载器的完整路径检查。
+                source = new DownloadRequest
+                {
+                    Url = $"https://resources.download.minecraft.net/{prefix}/{hash}",
+                    FilePath = Path.Combine(bucket, hash),
                     Size = size,
                     Sha1 = hash
-                });
+                };
+                var attributes = new FileInfo(source.FilePath).Attributes;
+                if (attributes != (FileAttributes)(-1)
+                    && (attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+                    source = FileDownloader.NormalizeRequest(source);
                 // 用最终解析出的目标判断边界，不为每个对象重复遍历同一条目录链。
                 if (!PathSafety.IsWithin(source.FilePath, objectsDirectory)
                     || PathSafety.Comparer.Equals(source.FilePath, objectsDirectory))

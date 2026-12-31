@@ -53,11 +53,12 @@ internal static partial class GameFileDownloadPlanner
             cancellationToken);
     }
 
-    private static IReadOnlyList<GameDownloadFile> Read(
+    internal static IReadOnlyList<GameDownloadFile> Read(
         string versionId,
         string minecraftRoot,
         string architecture,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        LaunchProfile? profile = null)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -69,9 +70,7 @@ internal static partial class GameFileDownloadPlanner
             PathSafety.RequireDirectoryPath(minecraftRoot);
 
         MinecraftVersion version =
-            new MinecraftVersionReader().GetVersion(
-                versionId,
-                root);
+            profile?.Version ?? new MinecraftVersionReader().GetVersion(versionId, root);
 
         List<GameDownloadFile> files = [];
 
@@ -92,9 +91,7 @@ internal static partial class GameFileDownloadPlanner
         cancellationToken.ThrowIfCancellationRequested();
 
         var clientSource =
-            LibraryResolver.GetClientJarSource(
-                version,
-                root);
+            LibraryResolver.GetClientJarSource(version, root, profile);
 
         Add(CreateFile(
             "client",
@@ -104,9 +101,7 @@ internal static partial class GameFileDownloadPlanner
 
         IReadOnlyList<JsonObject> libraries =
             ModernLibraryResolver.ReadLibrariesForArchitecture(
-                version,
-                root,
-                architecture);
+                version, root, architecture, profile: profile);
 
         foreach (JsonObject library in libraries)
         {

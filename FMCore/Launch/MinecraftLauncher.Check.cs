@@ -3,7 +3,6 @@ using System.Text.Json;
 using FMCore.Accounts;
 using FMCore.Java;
 using FMCore.Logger;
-using FMCore.Versions;
 
 namespace FMCore.Launch;
 
@@ -19,6 +18,7 @@ public sealed partial class MinecraftLauncher
             throw new InvalidOperationException(
                 "这个启动器实例正在检查、启动或运行游戏，请等待结束。");
 
+        _checkedProfile = null;
         try
         {
             return await Task.Run(
@@ -62,19 +62,14 @@ public sealed partial class MinecraftLauncher
 
         Report(LaunchStage.ReadingVersion, "正在检查版本与继承链。");
 
-        MinecraftVersion version;
+        LaunchProfile profile;
         try
         {
             if (!OperatingSystem.IsWindows())
                 throw new PlatformNotSupportedException("当前启动检查只支持 Windows。");
 
-            version = await new MinecraftVersionReader().GetVersionAsync(
-                _config.GameCoreConfig.Version, _root,
-                cancellationToken).ConfigureAwait(false);
-
-            modern = LibraryResolver.GetValidatedChain(version, _root)
-                .Any(item => MinecraftVersionReader.ReadVersionJson(
-                    item.Directory).ContainsKey("arguments"));
+            profile = new LaunchProfile(_config.GameCoreConfig.Version, _root, cancellationToken);
+            modern = profile.Modern;
         }
         catch (Exception error) when (IsExpectedCheckError(error))
         {
@@ -84,7 +79,7 @@ public sealed partial class MinecraftLauncher
         Report(LaunchStage.DetectingJava, "正在探测所选 Java。");
         try
         {
-            java = await JavaReader.GetJavaInfoAsync(
+            java = await JavaReader.GetLaunchJavaAsync(
                 _javaPath, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception error) when (IsExpectedCheckError(error))
@@ -95,20 +90,8 @@ public sealed partial class MinecraftLauncher
         Report(LaunchStage.PreparingGame, "正在检查启动参数与所需文件路径。");
         try
         {
-            PreparedLaunchConfig prepared = new(
-                version, java, _config.Account,
-                _config.JavaConfig.MaxMemoryMb,
-                gameDirectory: _gameDirectory,
-                windowWidth: _config.GameWindowConfig?.Width,
-                windowHeight: _config.GameWindowConfig?.Height,
-                jvmArguments: _jvmArguments,
-                authlibInjectorPath: _authlibInjectorPath,
-                placeholderOverrides: _config.PlaceholderOverrides,
-                unknownPlaceholderReporter: _config.UnknownPlaceholderReporter)
-            {
-                Fullscreen = _config.GameWindowConfig?.Fullscreen ?? false,
-                GameArguments = _gameArguments
-            };
+            var version = profile.Version;
+            PreparedLaunchConfig prepared = Prepare(profile, java);
 
             if (_config.Account is MicrosoftAccount account
                 && account.ExpiresAt <= DateTimeOffset.UtcNow)
@@ -125,9 +108,9 @@ public sealed partial class MinecraftLauncher
             {
                 // 与旧版启动在解压原生库前执行的检查保持一致。
                 _ = LegacyArgumentBuilder.GetGameArguments(prepared, _root);
-                _ = LibraryResolver.GetWindowsClassPath(version, _root);
-                _ = LaunchResourceResolver.ResolveLogging(version, _root);
-                _ = LibraryResolver.GetWindowsNativeLibraryPaths(version, _root, java);
+                _ = LibraryResolver.GetWindowsClassPath(version, _root, profile);
+                _ = LaunchResourceResolver.ResolveLogging(version, _root, profile);
+                _ = LibraryResolver.GetWindowsNativeLibraryPaths(version, _root, java, profile);
             }
         }
         catch (Exception error) when (IsExpectedCheckError(error))
@@ -137,6 +120,8 @@ public sealed partial class MinecraftLauncher
 
         // 回调在诊断异常的捕获范围之外，回调失败继续传播。
         Report(LaunchStage.PreparingGame, "启动配置检查完成。");
+        profile.Java = java;
+        _checkedProfile = profile;
         return new LaunchCheckResult(
             _config.GameCoreConfig.Version, java, modern, Issue: null);
     }

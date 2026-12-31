@@ -11,13 +11,13 @@ internal static class ModernLibraryResolver
         MinecraftVersion version,
         string minecraftRoot,
         string? targetArchitecture,
-        IReadOnlyDictionary<string,bool>?features=null)
+        IReadOnlyDictionary<string, bool>? features = null,
+        LaunchProfile? profile = null)
     {
 
 
         IReadOnlyList<MinecraftVersion> chain =
-            LibraryResolver.GetValidatedChain(
-                version, minecraftRoot);
+            profile?.Chain ?? LibraryResolver.GetValidatedChain(version, minecraftRoot);
 
         List<JsonObject> result = [];
 
@@ -25,7 +25,7 @@ internal static class ModernLibraryResolver
             new(StringComparer.Ordinal);
 
         // 子版本仍然优先于父版本。
-        foreach (var layer in chain.SelectMany(LibraryResolver.ReadLibraryLayers))
+        foreach (var layer in chain.SelectMany(item => LibraryResolver.ReadLibraryLayers(item, profile)))
         {
             bool preferForgeOverrides = LibraryResolver.IsLegacyForgeLayer(layer);
             Dictionary<string, JsonObject> level =
@@ -87,13 +87,14 @@ internal static class ModernLibraryResolver
         MinecraftVersion version,
         string minecraftRoot,
         JavaInfo java,
-        IReadOnlyDictionary<string, bool>? features = null)
+        IReadOnlyDictionary<string, bool>? features = null,
+        LaunchProfile? profile = null)
     {
         List<string> paths = [];
         HashSet<string> seen = new(PathSafety.Comparer);
 
         foreach (JsonObject library
-                 in ReadLibraries(version, minecraftRoot, java,features))
+                 in ReadLibraries(version, minecraftRoot, java, features, profile))
         {
             string? path =
                 LibraryResolver.GetLibraryPath(
@@ -116,8 +117,7 @@ internal static class ModernLibraryResolver
         }
 
         string clientJar =
-            LibraryResolver.GetClientJarPath(
-                version, minecraftRoot);
+            LibraryResolver.GetClientJarPath(version, minecraftRoot, profile);
 
         if (seen.Add(clientJar))
             paths.Add(clientJar);
@@ -192,14 +192,14 @@ internal static class ModernLibraryResolver
         MinecraftVersion version,
         string minecraftRoot,
         JavaInfo java,
-        IReadOnlyDictionary<string, bool>? features = null)
+        IReadOnlyDictionary<string, bool>? features = null,
+        LaunchProfile? profile = null)
     {
         ArgumentNullException.ThrowIfNull(java);
-
-        return ReadLibrariesForArchitecture(
-            version,
-            minecraftRoot,
-            java.Architecture,
-            features);
+        if (profile?.Libraries is { } cached) return cached;
+        var libraries = ReadLibrariesForArchitecture(
+            version, minecraftRoot, java.Architecture, features, profile);
+        if (profile != null) profile.Libraries = libraries;
+        return libraries;
     }
 }

@@ -15,13 +15,14 @@ internal static class ModernArgumentReader
         MinecraftVersion version,
         string minecraftRoot,
         JavaInfo java,
-        IReadOnlyDictionary<string, bool>? features = null)
+        IReadOnlyDictionary<string, bool>? features = null,
+        LaunchProfile? profile = null)
     {
         ArgumentNullException.ThrowIfNull(java);
 
+        if (profile?.Arguments is { } cached) return cached;
         IReadOnlyList<MinecraftVersion> chain =
-            LibraryResolver.GetValidatedChain(
-                version, minecraftRoot);
+            profile?.Chain ?? LibraryResolver.GetValidatedChain(version, minecraftRoot);
 
         List<string> jvm = [];
         List<string> game = [];
@@ -32,8 +33,7 @@ internal static class ModernArgumentReader
         foreach (MinecraftVersion current in chain.Reverse())
         {
             JsonObject data =
-                MinecraftVersionReader.ReadVersionJson(
-                    current.Directory);
+                profile?.Document(current) ?? MinecraftVersionReader.ReadVersionJson(current.Directory);
 
             if (!data.TryGetPropertyValue(
                     "arguments", out JsonNode? argumentsNode))
@@ -66,10 +66,12 @@ internal static class ModernArgumentReader
             throw new NotSupportedException(
                 "当前继承链没有新版 arguments 声明。");
 
-        return new ModernArgumentTemplates(
+        var templates = new ModernArgumentTemplates(
             jvm.AsReadOnly(),
             game.AsReadOnly(),
             userJvm.AsReadOnly());
+        if (profile != null) profile.Arguments = templates;
+        return templates;
     }
 
     private static void AppendSection(

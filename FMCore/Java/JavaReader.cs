@@ -9,8 +9,50 @@ namespace FMCore.Java;
 /// <summary>查询本机 Java。不会推荐、安装 Java 或修改环境变量。</summary>
 public static class JavaReader
 {
+    // 手动检测仍实际执行 Java。只有启动流程可以短暂复用最近一次成功的探测。
+    private sealed record Probe(JavaInfo Info, RuntimeStamp Stamp, long At);
+    private static Probe? _lastProbe;
+
+    private readonly record struct FileStamp(long Size, long Modified, long Created)
+    {
+        internal static FileStamp Read(string path)
+        {
+            var file = new FileInfo(path);
+            return file.Exists ? new(file.Length, file.LastWriteTimeUtc.Ticks, file.CreationTimeUtc.Ticks) : default;
+        }
+    }
+
+    private sealed record RuntimeStamp(FileStamp Executable, FileStamp Release, FileStamp Server, FileStamp Client)
+    {
+        internal static RuntimeStamp? Read(string executable)
+        {
+            try
+            {
+                var bin = Path.GetDirectoryName(executable);
+                if (bin == null) return null;
+                var exe = FileStamp.Read(executable);
+                if (exe.Size == 0) return null;
+                return new(exe, FileStamp.Read(Path.Combine(bin, "..", "release")),
+                    FileStamp.Read(Path.Combine(bin, "server", "jvm.dll")),
+                    FileStamp.Read(Path.Combine(bin, "client", "jvm.dll")));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+        }
+    }
+
+    internal static Task<JavaInfo> GetLaunchJavaAsync(string executable, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var probe = Volatile.Read(ref _lastProbe);
+        if (probe != null && Environment.TickCount64 - probe.At < 30_000
+            && PathSafety.Comparer.Equals(executable, probe.Info.Executable)
+            && RuntimeStamp.Read(executable) == probe.Stamp)
+            return Task.FromResult(probe.Info);
+        return GetJavaInfoAsync(executable, token);
+    }
+
     public static Task<JavaInfo> GetJavaInfoAsync(string javaPath, CancellationToken cancellationToken = default)
-        => GetJavaInfoCoreAsync(javaPath, ReadOutputAsync, cancellationToken);
+        => GetJavaInfoCoreAsync(javaPath, ReadOutputAsync, cancellationToken, remember: true);
 
     public static async Task<IReadOnlyList<JavaInfo>> GetJavasAsync(IEnumerable<string>? searchPaths = null,
         Action<string, Exception>? onError = null, CancellationToken cancellationToken = default)
@@ -43,17 +85,26 @@ public static class JavaReader
     }
 
     internal static async Task<JavaInfo> GetJavaInfoCoreAsync(string javaPath,
-        Func<string, bool, CancellationToken, Task<string>> probe, CancellationToken cancellationToken)
+        Func<string, bool, CancellationToken, Task<string>> probe, CancellationToken cancellationToken,
+        bool remember = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         string executable = PathSafety.Resolve(javaPath);
+        var stamp = remember ? RuntimeStamp.Read(executable) : null;
+        var previous = Volatile.Read(ref _lastProbe);
+        if (remember && previous != null && PathSafety.Comparer.Equals(previous.Info.Executable, executable))
+            Interlocked.CompareExchange(ref _lastProbe, null, previous);
         string output;
         try { output = await probe(executable, true, cancellationToken).ConfigureAwait(false); }
         catch (JavaExitCodeException)
         {
             output = await probe(executable, false, cancellationToken).ConfigureAwait(false);
         }
-        return ParseOutput(executable, output);
+        var info = ParseOutput(executable, output);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (stamp != null && stamp == RuntimeStamp.Read(executable))
+            Volatile.Write(ref _lastProbe, new Probe(info, stamp, Environment.TickCount64));
+        return info;
     }
 
     internal static JavaInfo ParseOutput(string executable, string output)

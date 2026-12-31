@@ -1,6 +1,5 @@
 using FMCore.Installer;
 using FMCore.Java;
-using FMCore.Versions;
 
 namespace FMCore.Launch;
 
@@ -12,6 +11,7 @@ public sealed partial class MinecraftLauncher
     private readonly string? _gameDirectory;
     private readonly string[] _jvmArguments;
     private readonly string? _authlibInjectorPath;
+    private LaunchProfile? _checkedProfile;
     private int _running;
     private readonly string[] _gameArguments;
     public MinecraftLauncher(LaunchConfig config)
@@ -98,25 +98,35 @@ public sealed partial class MinecraftLauncher
             LaunchStage.ReadingVersion,
             "正在读取所选版本。"));
 
-        MinecraftVersionReader reader = new();
-
-        MinecraftVersion version =
-            await reader.GetVersionAsync(
-                _config.GameCoreConfig.Version,
-                _root,
-                cancellationToken).ConfigureAwait(false);
+        var profile = _checkedProfile;
+        _checkedProfile = null;
+        if (profile == null || !profile.Matches(_root, cancellationToken))
+            profile = new LaunchProfile(_config.GameCoreConfig.Version, _root, cancellationToken);
 
         onProgress?.Invoke(new LaunchProgress(
             LaunchStage.DetectingJava,
             "正在探测所选 Java。"));
 
-        JavaInfo java =
-            await JavaReader.GetJavaInfoAsync(
-                _javaPath,
-                cancellationToken).ConfigureAwait(false);
+        var java = await JavaReader.GetLaunchJavaAsync(_javaPath, cancellationToken).ConfigureAwait(false);
+        if (profile.Java != null && profile.Java != java)
+        {
+            // Java 版本或架构更换时需重新应用依赖和参数规则。
+            profile.Arguments = null;
+            profile.Libraries = null;
+        }
 
-        PreparedLaunchConfig prepared = new(
-            version,
+        return await Launcher.RunWithProgressAsync(
+            Prepare(profile, java),
+            _root,
+            onProgress,
+            onOutput,
+            onError,
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    private PreparedLaunchConfig Prepare(LaunchProfile profile, JavaInfo java) =>
+        new(
+            profile.Version,
             java,
             _config.Account,
             _config.JavaConfig.MaxMemoryMb,
@@ -129,15 +139,7 @@ public sealed partial class MinecraftLauncher
             unknownPlaceholderReporter: _config.UnknownPlaceholderReporter)
         {
             Fullscreen = _config.GameWindowConfig?.Fullscreen ?? false,
-            GameArguments = _gameArguments
+            GameArguments = _gameArguments,
+            Profile = profile
         };
-
-        return await Launcher.RunWithProgressAsync(
-            prepared,
-            _root,
-            onProgress,
-            onOutput,
-            onError,
-            cancellationToken).ConfigureAwait(false);
-    }
 }

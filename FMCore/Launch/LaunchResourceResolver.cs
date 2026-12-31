@@ -20,10 +20,11 @@ internal static class LaunchResourceResolver
     internal static AssetPaths ResolveAssets(
         MinecraftVersion version,
         string minecraftRoot,
-        string? gameDirectory = null)
+        string? gameDirectory = null,
+        LaunchProfile? profile = null)
     {
         JsonObject declaration = ReadInheritedObject(
-            version, minecraftRoot, "assetIndex")
+            version, minecraftRoot, "assetIndex", profile)
             ?? throw new NotSupportedException(
                 "当前需要 assetIndex 声明，暂不支持只有 assets 字段的旧格式。");
 
@@ -73,10 +74,11 @@ internal static class LaunchResourceResolver
 
     internal static LoggingConfig? ResolveLogging(
         MinecraftVersion version,
-        string minecraftRoot)
+        string minecraftRoot,
+        LaunchProfile? profile = null)
     {
         JsonObject? logging = ReadInheritedObject(
-            version, minecraftRoot, "logging");
+            version, minecraftRoot, "logging", profile);
 
         if (logging is null || !logging.ContainsKey("client"))
             return null;
@@ -121,15 +123,16 @@ internal static class LaunchResourceResolver
     internal static JsonObject? ReadInheritedObject(
         MinecraftVersion version,
         string minecraftRoot,
-        string property)
+        string property,
+        LaunchProfile? profile = null)
     {
         IReadOnlyList<MinecraftVersion> chain =
-            LibraryResolver.GetValidatedChain(version, minecraftRoot);
+            profile?.Chain ?? LibraryResolver.GetValidatedChain(version, minecraftRoot);
 
         foreach (MinecraftVersion current in chain)
         {
             JsonObject data =
-                MinecraftVersionReader.ReadVersionJson(current.Directory);
+                profile?.Document(current) ?? MinecraftVersionReader.ReadVersionJson(current.Directory);
 
             if (!data.TryGetPropertyValue(property, out JsonNode? node))
                 continue;

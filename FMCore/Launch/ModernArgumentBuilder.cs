@@ -21,8 +21,7 @@ internal static class ModernArgumentBuilder
         ArgumentException.ThrowIfNullOrWhiteSpace(nativesDirectory);
 
         IReadOnlyList<MinecraftVersion> chain =
-            LibraryResolver.GetValidatedChain(
-                config.Version, minecraftRoot);
+            config.Profile?.Chain ?? LibraryResolver.GetValidatedChain(config.Version, minecraftRoot);
 
         CheckJavaVersion(chain, config);
 
@@ -38,13 +37,13 @@ internal static class ModernArgumentBuilder
                 config.Version,
                 minecraftRoot,
                 config.Java,
-                features);
+                features, config.Profile);
 
         var libraries = ModernLibraryResolver.ReadLibraries(
             config.Version,
             minecraftRoot,
             config.Java,
-            features);
+            features, config.Profile);
 
         // 新版参数也可能搭配旧式分类压缩包。先检查文件，启动时再安全解压。
         foreach (var library in libraries)
@@ -61,15 +60,14 @@ internal static class ModernArgumentBuilder
                 config.Version,
                 minecraftRoot,
                 config.Java,
-                features);
+                features, config.Profile);
 
         AssetPaths assets =
             LaunchResourceResolver.ResolveAssets(
-                config.Version, minecraftRoot, config.GameDirectory);
+                config.Version, minecraftRoot, config.GameDirectory, config.Profile);
 
         LoggingConfig? logging =
-            LaunchResourceResolver.ResolveLogging(
-                config.Version, minecraftRoot);
+            LaunchResourceResolver.ResolveLogging(config.Version, minecraftRoot, config.Profile);
 
         string versionDirectory =
             PathSafety.RequireDirectoryPath(config.Version.Directory);
@@ -99,7 +97,7 @@ internal static class ModernArgumentBuilder
             .FirstOrDefault(item => !string.IsNullOrWhiteSpace(item))
             ?? "custom";
 
-        string primaryJarName = PrimaryJarName(chain);
+        string primaryJarName = PrimaryJarName(chain, config.Profile);
 
         Dictionary<string, string> values =
             new(StringComparer.Ordinal)
@@ -260,11 +258,11 @@ internal static class ModernArgumentBuilder
         || template.StartsWith("-Xms", StringComparison.Ordinal);
 
     /// <summary>Forge 启动参数中的 primary_jar_name 指向实际客户端主 jar；优先使用版本声明的 jar，缺省使用继承链底部版本。</summary>
-    private static string PrimaryJarName(IReadOnlyList<MinecraftVersion> chain)
+    private static string PrimaryJarName(IReadOnlyList<MinecraftVersion> chain, LaunchProfile? profile)
     {
         foreach (MinecraftVersion version in chain)
         {
-            JsonObject data = MinecraftVersionReader.ReadVersionJson(version.Directory);
+            JsonObject data = profile?.Document(version) ?? MinecraftVersionReader.ReadVersionJson(version.Directory);
             if (data["jar"] is JsonValue value
                 && value.TryGetValue<string>(out string? jar)
                 && !string.IsNullOrWhiteSpace(jar))
@@ -285,8 +283,7 @@ internal static class ModernArgumentBuilder
         foreach (MinecraftVersion version in chain)
         {
             JsonObject data =
-                MinecraftVersionReader.ReadVersionJson(
-                    version.Directory);
+                config.Profile?.Document(version) ?? MinecraftVersionReader.ReadVersionJson(version.Directory);
 
             if (!data.TryGetPropertyValue(
                     "javaVersion", out JsonNode? node))

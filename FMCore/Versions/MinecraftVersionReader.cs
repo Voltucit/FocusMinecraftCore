@@ -87,7 +87,7 @@ public sealed class MinecraftVersionReader
             ?? throw new InvalidDataException($"版本 {version.Id} 及其父版本均未声明启动入口 mainClass");
     }
 
-    private static MinecraftVersion FindUnique(string id, IReadOnlyList<MinecraftVersion> versions)
+    internal static MinecraftVersion FindUnique(string id, IReadOnlyList<MinecraftVersion> versions)
     {
         MinecraftVersion[] matches = versions.Where(item => item.Id == id).ToArray();
         return matches.Length switch
@@ -141,14 +141,14 @@ public sealed class MinecraftVersionReader
         return ParseJson(File.ReadAllText(path), path);
     }
 
-    private static string GetJsonPath(string directory)
+    internal static string GetJsonPath(string directory)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
         string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
         return Path.Combine(full, Path.GetFileName(full) + ".json");
     }
 
-    private static JsonObject ParseJson(string text, string path)
+    internal static JsonObject ParseJson(string text, string path)
     {
         JsonObject data = JsonNode.Parse(text) as JsonObject
             ?? throw new InvalidDataException($"版本 JSON 的最外层必须是对象：{path}");
@@ -156,7 +156,7 @@ public sealed class MinecraftVersionReader
         return data;
     }
 
-    private static MinecraftVersion ParseVersion(string directory, JsonObject data)
+    internal static MinecraftVersion ParseVersion(string directory, JsonObject data)
         => new(ReadRequiredString(data, "id", $"版本 JSON 缺少有效的 id：{directory}"),
             ReadOptionalString(data, "type", allowEmpty: true), directory,
             ReadOptionalString(data, "inheritsFrom"), ReadOptionalString(data, "mainClass"));

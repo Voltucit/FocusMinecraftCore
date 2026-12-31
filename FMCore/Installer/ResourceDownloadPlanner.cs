@@ -26,10 +26,11 @@ internal static partial class ResourceDownloadPlanner
             cancellationToken);
     }
 
-    private static IReadOnlyList<DownloadRequest> ReadMetadata(
+    internal static IReadOnlyList<DownloadRequest> ReadMetadata(
         string versionId,
         string minecraftRoot,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        LaunchProfile? profile = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -37,9 +38,7 @@ internal static partial class ResourceDownloadPlanner
             PathSafety.RequireDirectoryPath(minecraftRoot);
 
         MinecraftVersion version =
-            new MinecraftVersionReader().GetVersion(
-                versionId,
-                root);
+            profile?.Version ?? new MinecraftVersionReader().GetVersion(versionId, root);
 
         string assetsRoot = PathSafety.RequireDirectoryPath(
             Path.Combine(root, "assets"));
@@ -52,7 +51,7 @@ internal static partial class ResourceDownloadPlanner
             LaunchResourceResolver.ReadInheritedObject(
                 version,
                 root,
-                "assetIndex")
+                "assetIndex", profile)
             ?? throw new NotSupportedException(
                 "当前需要 assetIndex 声明，" +
                 "暂不支持只有 assets 字段的旧格式。");
@@ -72,7 +71,7 @@ internal static partial class ResourceDownloadPlanner
             LaunchResourceResolver.ReadInheritedObject(
                 version,
                 root,
-                "logging");
+                "logging", profile);
 
         if (logging is not null
             && logging.TryGetPropertyValue(

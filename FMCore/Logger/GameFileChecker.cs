@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using FMCore.Downloads;
 using FMCore.Installer;
+using FMCore.Launch;
 
 namespace FMCore.Logger;
 
@@ -60,11 +61,10 @@ public sealed class GameFileChecker
         Report(0, 0, null);
 
         // 使用已有本地解析器，不访问 Maven 或其他在线服务。
-        var binaries = await GameFileDownloadPlanner.ReadAsync(
-            _versionId, _root, _architecture, cancellationToken).ConfigureAwait(false);
-
-        var metadata = await ResourceDownloadPlanner.ReadMetadataAsync(
-            _versionId, _root, cancellationToken).ConfigureAwait(false);
+        // 已在后台任务中。两份清单使用同一组版本声明，不重复遍历所有游戏实例。
+        var profile = new LaunchProfile(_versionId, _root, cancellationToken, forCheckOnly: true);
+        var binaries = GameFileDownloadPlanner.Read(_versionId, _root, _architecture, cancellationToken, profile);
+        var metadata = ResourceDownloadPlanner.ReadMetadata(_versionId, _root, cancellationToken, profile);
 
         // 现有资源清单首项固定为资源索引。
         DownloadRequest index = metadata[0];
@@ -128,8 +128,7 @@ public sealed class GameFileChecker
             // 不从缺失或校验失败的索引推断资源文件清单。
             var assets = await ResourceDownloadPlanner.ReadAssetObjectsAsync(
                 index, _root, cancellationToken,
-                gameDirectory: GameDirectory ?? new FMCore.Versions.MinecraftVersionReader()
-                    .GetVersion(_versionId, _root).Directory).ConfigureAwait(false);
+                gameDirectory: GameDirectory ?? profile.Version.Directory).ConfigureAwait(false);
 
             objectsEnumerated = true;
             knownFiles = checked(knownFiles + assets.Requests.Count + assets.Mappings.Count);

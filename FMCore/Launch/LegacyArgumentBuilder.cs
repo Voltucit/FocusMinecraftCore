@@ -26,24 +26,24 @@ internal static class LegacyArgumentBuilder
             throw new ArgumentException(
                 "所选 Java 必须使用完整路径。");
 
-        var metadata = ReadMetadata(config.Version, minecraftRoot);
+        var metadata = ReadMetadata(config.Version, minecraftRoot, config.Profile);
 
         string classPath =
             LibraryResolver.GetWindowsClassPath(
-                config.Version, minecraftRoot);
+                config.Version, minecraftRoot, config.Profile);
 
         AssetPaths assets =
             LaunchResourceResolver.ResolveAssets(
-                config.Version, minecraftRoot, config.GameDirectory);
+                config.Version, minecraftRoot, config.GameDirectory, config.Profile);
 
         // 已声明的日志配置缺失时，保留原有错误，不静默跳过。
         LoggingConfig? logging =
             LaunchResourceResolver.ResolveLogging(
-                config.Version, minecraftRoot);
+                config.Version, minecraftRoot, config.Profile);
 
         IReadOnlyList<string> nativeArchives =
             LibraryResolver.GetWindowsNativeLibraryPaths(
-                config.Version, minecraftRoot, config.Java);
+                config.Version, minecraftRoot, config.Java, config.Profile);
 
         if (nativeArchives.Count > 0 && nativesDirectory is null)
             throw new ArgumentException(
@@ -107,11 +107,11 @@ internal static class LegacyArgumentBuilder
     {
         ArgumentNullException.ThrowIfNull(config);
 
-        var metadata = ReadMetadata(config.Version, minecraftRoot);
+        var metadata = ReadMetadata(config.Version, minecraftRoot, config.Profile);
 
         AssetPaths assets =
             LaunchResourceResolver.ResolveAssets(
-                config.Version, minecraftRoot, config.GameDirectory);
+                config.Version, minecraftRoot, config.GameDirectory, config.Profile);
 
         return ExpandTemplate(
             metadata.Template,
@@ -125,18 +125,19 @@ internal static class LegacyArgumentBuilder
         string Template,
         string VersionType) ReadMetadata(
         MinecraftVersion version,
-        string minecraftRoot)
+        string minecraftRoot,
+        LaunchProfile? profile)
     {
+        if (profile?.LegacyArguments is { } cached) return cached;
         IReadOnlyList<MinecraftVersion> chain =
-            LibraryResolver.GetValidatedChain(version, minecraftRoot);
+            profile?.Chain ?? LibraryResolver.GetValidatedChain(version, minecraftRoot);
 
         string? template = null;
 
         foreach (MinecraftVersion current in chain)
         {
             JsonObject data =
-                MinecraftVersionReader.ReadVersionJson(
-                    current.Directory);
+                profile?.Document(current) ?? MinecraftVersionReader.ReadVersionJson(current.Directory);
 
             // 本轮明确只处理旧版格式。
             if (data.ContainsKey("arguments"))
@@ -175,6 +176,7 @@ internal static class LegacyArgumentBuilder
             .FirstOrDefault(item => !string.IsNullOrWhiteSpace(item))
             ?? "custom";
 
+        if (profile != null) profile.LegacyArguments = (mainClass, template, versionType);
         return (mainClass, template, versionType);
     }
 

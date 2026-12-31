@@ -87,133 +87,126 @@ private static async Task<int> RunCoreAsync(
                 cancellationToken).ConfigureAwait(false);
     }
 
-    bool modern = !legacyOnly
-        && LibraryResolver.GetValidatedChain(
-                config.Version, minecraftRoot)
-            .Any(item =>
-                MinecraftVersionReader.ReadVersionJson(
-                    item.Directory).ContainsKey("arguments"));
+    bool modern = !legacyOnly && (config.Profile?.Modern
+        ?? LibraryResolver.GetValidatedChain(config.Version, minecraftRoot)
+            .Any(item => MinecraftVersionReader.ReadVersionJson(item.Directory).ContainsKey("arguments")));
 
     ProcessStartInfo startInfo;
 
     // 本次启动使用的原生库目录，进程退出后删除，避免每次启动残留一份 DLL。
     string? nativesWorkingDirectory = null;
 
-    if (modern)
+    int exitCode;
+    try
     {
-        string nativesDirectory = Path.Combine(
-            Path.GetFullPath(config.Version.Directory),
-            $"natives-{Guid.NewGuid():N}");
+        if (modern)
+        {
+            string nativesDirectory = Path.Combine(
+                Path.GetFullPath(config.Version.Directory),
+                $"natives-{Guid.NewGuid():N}");
 
-        if (Path.Exists(nativesDirectory))
-            throw new IOException(
-                "本次原生库工作目录已经存在。");
+            if (Path.Exists(nativesDirectory))
+                throw new IOException(
+                    "本次原生库工作目录已经存在。");
 
-        nativesWorkingDirectory = nativesDirectory;
+            // 先完成文件检查和参数构造，再创建输出目录。
+            startInfo = ModernArgumentBuilder.Build(
+                config,
+                minecraftRoot,
+                nativesDirectory);
 
-        // 先完成文件检查和参数构造，再创建输出目录。
-        startInfo = ModernArgumentBuilder.Build(
-            config,
-            minecraftRoot,
-            nativesDirectory);
-
-        var libraries = ModernLibraryResolver.ReadLibraries(
-            config.Version,
-            minecraftRoot,
-            config.Java,
-            new Dictionary<string, bool>(StringComparer.Ordinal)
-            {
-                ["has_custom_resolution"] = config.WindowWidth.HasValue
-            });
-
-        await NativeExtractor.ExtractWindowsAsync(
-            config.Version,
-            minecraftRoot,
-            config.Java,
-            cancellationToken,
-            selectedLibraries: libraries,
-            outputDirectory: nativesDirectory).ConfigureAwait(false);
-
-        cancellationToken.ThrowIfCancellationRequested();
-        // 无旧式压缩包时，保留新版库使用的空工作目录。
-        Directory.CreateDirectory(nativesDirectory);
-    }
-    else
-    {
-        _ = LegacyArgumentBuilder.GetGameArguments(
-            config, minecraftRoot);
-
-        _ = LibraryResolver.GetWindowsClassPath(
-            config.Version, minecraftRoot);
-
-        _ = LaunchResourceResolver.ResolveLogging(
-            config.Version, minecraftRoot);
-
-        cancellationToken.ThrowIfCancellationRequested();
-
-        string? nativesDirectory =
-            await NativeExtractor.ExtractWindowsAsync(
+            var libraries = ModernLibraryResolver.ReadLibraries(
                 config.Version,
                 minecraftRoot,
                 config.Java,
-                cancellationToken).ConfigureAwait(false);
+                new Dictionary<string, bool>(StringComparer.Ordinal)
+                {
+                    ["has_custom_resolution"] = config.WindowWidth.HasValue
+                }, config.Profile);
 
-        nativesWorkingDirectory = nativesDirectory;
+            nativesWorkingDirectory = await NativeExtractor.ExtractWindowsAsync(
+                config.Version,
+                minecraftRoot,
+                config.Java,
+                cancellationToken,
+                selectedLibraries: libraries,
+                outputDirectory: nativesDirectory).ConfigureAwait(false);
 
-        startInfo = LegacyArgumentBuilder.Build(
-            config,
-            minecraftRoot,
-            nativesDirectory);
-    }
+            cancellationToken.ThrowIfCancellationRequested();
+            // 无旧式压缩包时，保留新版库使用的空工作目录。
+            if (nativesWorkingDirectory == null)
+                nativesWorkingDirectory = Directory.CreateDirectory(nativesDirectory).FullName;
+        }
+        else
+        {
+            _ = LegacyArgumentBuilder.GetGameArguments(
+                config, minecraftRoot);
 
-    // 保持调用方提供的顺序，每个字符串作为独立参数传入。
-    for (int index = 0;
-         index < config.JvmArguments.Count;
-         index++)
-    {
+            _ = LibraryResolver.GetWindowsClassPath(config.Version, minecraftRoot, config.Profile);
+            _ = LaunchResourceResolver.ResolveLogging(config.Version, minecraftRoot, config.Profile);
+
+            cancellationToken.ThrowIfCancellationRequested();
+
+            string? nativesDirectory =
+                await NativeExtractor.ExtractWindowsAsync(
+                    config.Version,
+                    minecraftRoot,
+                    config.Java,
+                    cancellationToken,
+                    selectedLibraries: config.Profile?.Libraries).ConfigureAwait(false);
+
+            nativesWorkingDirectory = nativesDirectory;
+
+            startInfo = LegacyArgumentBuilder.Build(
+                config,
+                minecraftRoot,
+                nativesDirectory);
+        }
+
+        // 保持调用方提供的顺序，每个字符串作为独立参数传入。
+        for (int index = 0;
+             index < config.JvmArguments.Count;
+             index++)
+        {
+            startInfo.ArgumentList.Insert(
+                index,
+                config.JvmArguments[index]);
+        }
+
         startInfo.ArgumentList.Insert(
-            index,
-            config.JvmArguments[index]);
-    }
+            config.JvmArguments.Count,
+            "-Dfile.encoding=UTF-8");
 
-    startInfo.ArgumentList.Insert(
-        config.JvmArguments.Count,
-        "-Dfile.encoding=UTF-8");
+        int accountArgumentIndex = config.JvmArguments.Count + 1;
 
-    int accountArgumentIndex = config.JvmArguments.Count + 1;
+        foreach (string argument in accountJvmArguments)
+        {
+            startInfo.ArgumentList.Insert(accountArgumentIndex++, argument);
+        }
 
-    foreach (string argument in accountJvmArguments)
-    {
-        startInfo.ArgumentList.Insert(accountArgumentIndex++, argument);
-    }
+        startInfo.StandardOutputEncoding = Encoding.UTF8;
+        startInfo.StandardErrorEncoding = Encoding.UTF8;
 
-    startInfo.StandardOutputEncoding = Encoding.UTF8;
-    startInfo.StandardErrorEncoding = Encoding.UTF8;
+        foreach (string key in new[]
+                 {
+                     "JAVA_TOOL_OPTIONS",
+                     "JDK_JAVA_OPTIONS",
+                     "_JAVA_OPTIONS"
+                 })
+        {
+            startInfo.Environment.Remove(key);
+        }
 
-    foreach (string key in new[]
-             {
-                 "JAVA_TOOL_OPTIONS",
-                 "JDK_JAVA_OPTIONS",
-                 "_JAVA_OPTIONS"
-             })
-    {
-        startInfo.Environment.Remove(key);
-    }
+        cancellationToken.ThrowIfCancellationRequested();
 
-    cancellationToken.ThrowIfCancellationRequested();
+        if (config.Account is MicrosoftAccount account
+            && account.ExpiresAt <= DateTimeOffset.UtcNow)
+        {
+            throw new InvalidOperationException(
+                "Microsoft 登录已过期，请重新登录后启动。");
+        }
+        Directory.CreateDirectory(startInfo.WorkingDirectory);
 
-    if (config.Account is MicrosoftAccount account
-        && account.ExpiresAt <= DateTimeOffset.UtcNow)
-    {
-        throw new InvalidOperationException(
-            "Microsoft 登录已过期，请重新登录后启动。");
-    }
-    Directory.CreateDirectory(startInfo.WorkingDirectory);
-
-    int exitCode;
-
-    try
-    {
         exitCode = await RunProcessAsync(
             startInfo,
             onOutput,

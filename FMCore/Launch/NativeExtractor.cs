@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Security.Cryptography;
 using System.Text.Json.Nodes;
 using FMCore.Installer;
 using FMCore.Java;
@@ -16,12 +17,18 @@ internal static class NativeExtractor
     private const long MaxFileBytes = 64L * 1024 * 1024;
     private const long MaxTotalBytes = 256L * 1024 * 1024;
 
+    // 只保留最近一次解压中校验通过的字节。每次仍检查归档和路径，输出目录始终独立。
+    private const int CacheLimit = 16 * 1024 * 1024;
+    private readonly record struct EntryKey(string ArchiveHash, int Index);
+    private static Dictionary<EntryKey, byte[]> _lastExtraction = [];
+
     private static readonly uint[] CrcTable = CreateCrcTable();
 
     // 保存解压条目和相对路径，避免预检后重新打开、重新选择条目。
     private sealed record PlannedFile(
         ZipArchiveEntry Entry,
-        string RelativePath);
+        string RelativePath,
+        EntryKey? CacheKey);
 
     internal static async Task<string?> ExtractWindowsAsync(
         MinecraftVersion version,
@@ -112,7 +119,8 @@ internal static class NativeExtractor
 
                 seenArchives.Add(archivePath, excludes);
 
-                ZipArchive archive = OpenArchive(archivePath, out long size);
+                ZipArchive archive = OpenArchive(archivePath, out long size, out var archiveHash,
+                    inputBytes < CacheLimit, cancellationToken);
                 archives.Add(archive);
 
                 inputBytes = checked(inputBytes + size);
@@ -127,10 +135,12 @@ internal static class NativeExtractor
 
                 entryCount += archive.Entries.Count;
 
+                int entryIndex = -1;
                 foreach (ZipArchiveEntry entry in archive.Entries)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
 
+                    entryIndex++;
                     string name = entry.FullName.Replace('\\', '/');
                     bool isDirectory =
                         name.EndsWith("/", StringComparison.Ordinal);
@@ -170,7 +180,9 @@ internal static class NativeExtractor
                         throw new InvalidDataException(
                             "原生库解压总大小超过上限。");
 
-                    plan.Add(new PlannedFile(entry, relative));
+                    EntryKey? key = archiveHash != null && plannedBytes <= CacheLimit
+                        ? new EntryKey(archiveHash, entryIndex) : null;
+                    plan.Add(new PlannedFile(entry, relative, key));
                 }
             }
 
@@ -185,6 +197,8 @@ internal static class NativeExtractor
 
             CreateDirectory(outputDirectory, createdDirectories);
 
+            var cachedFiles = Volatile.Read(ref _lastExtraction);
+            Dictionary<EntryKey, byte[]> verified = [];
             byte[] buffer = new byte[81920];
 
             foreach (PlannedFile item in plan)
@@ -207,8 +221,6 @@ internal static class NativeExtractor
 
                 CheckNoLinks(target);
 
-                using Stream source = item.Entry.Open();
-
                 // CreateNew：已有同名文件就失败，绝不覆盖。
                 await using FileStream destination = new(
                     target,
@@ -220,6 +232,15 @@ internal static class NativeExtractor
 
                 createdFiles.Add(target);
 
+                if (item.CacheKey is { } key && cachedFiles.TryGetValue(key, out var bytes))
+                {
+                    await destination.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+                    verified[key] = bytes;
+                    continue;
+                }
+
+                using Stream source = item.Entry.Open();
+                byte[]? copy = item.CacheKey.HasValue ? new byte[(int)item.Entry.Length] : null;
                 long written = 0;
                 uint crc = uint.MaxValue;
 
@@ -240,6 +261,7 @@ internal static class NativeExtractor
                             $"原生库实际大小异常：{item.RelativePath}");
 
                     crc = UpdateCrc(crc, buffer, count);
+                    if (copy != null) Buffer.BlockCopy(buffer, 0, copy, (int)written - count, count);
 
                     await destination.WriteAsync(
                         buffer.AsMemory(0, count), cancellationToken);
@@ -249,9 +271,12 @@ internal static class NativeExtractor
                     || ~crc != item.Entry.Crc32)
                     throw new InvalidDataException(
                         $"原生库文件内容校验失败：{item.RelativePath}");
+                if (item.CacheKey is { } verifiedKey && copy != null)
+                    verified[verifiedKey] = copy;
             }
 
             cancellationToken.ThrowIfCancellationRequested();
+            Volatile.Write(ref _lastExtraction, verified);
             return outputDirectory;
         }
         catch (Exception originalError)
@@ -318,7 +343,7 @@ internal static class NativeExtractor
     }
 
     private static ZipArchive OpenArchive(
-        string path, out long size)
+        string path, out long size, out string? hash, bool cache, CancellationToken token)
     {
         FileStream stream = new(
             path, FileMode.Open, FileAccess.Read, FileShare.Read);
@@ -330,6 +355,15 @@ internal static class NativeExtractor
             if (size > MaxArchiveBytes)
                 throw new InvalidDataException(
                     $"原生库压缩包过大：{path}");
+
+            // 在同一个只读句柄上核对内容，不依赖文件名、时间戳或 ZIP 自报的 CRC。
+            hash = null;
+            if (cache && size <= CacheLimit)
+            {
+                hash = Convert.ToHexString(SHA256.HashData(stream));
+                token.ThrowIfCancellationRequested();
+                stream.Position = 0;
+            }
 
             // archive.Dispose() 会同时关闭这里的 stream。
             return new ZipArchive(

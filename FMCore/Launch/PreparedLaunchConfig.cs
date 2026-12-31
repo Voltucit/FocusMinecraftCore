@@ -8,6 +8,7 @@ namespace FMCore.Launch;
 /// <summary>启动配置。构造配置时不会启动游戏。</summary>
 public sealed class PreparedLaunchConfig
 {
+    internal LaunchProfile? Profile { get; init; }
     public MinecraftVersion Version { get; }
     public JavaInfo Java { get; }
     public IMinecraftAccount Account { get; }

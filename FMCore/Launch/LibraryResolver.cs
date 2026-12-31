@@ -9,9 +9,9 @@ namespace FMCore.Launch;
 // 当前阶段的内部步骤；调用方以后由启动入口统一编排，不暴露半成品启动管线。
 internal static class LibraryResolver
 {
-    internal static IReadOnlyList<JsonObject> ReadLibraryEntries(MinecraftVersion version)
+    internal static IReadOnlyList<JsonObject> ReadLibraryEntries(MinecraftVersion version, JsonObject? document = null)
     {
-        JsonObject data = MinecraftVersionReader.ReadVersionJson(version.Directory);
+        JsonObject data = document ?? MinecraftVersionReader.ReadVersionJson(version.Directory);
         if (!data.TryGetPropertyValue("libraries", out JsonNode? node))
             return [];
         if (node is not JsonArray array)
@@ -28,9 +28,12 @@ internal static class LibraryResolver
     }
 
     internal static IReadOnlyList<IReadOnlyList<JsonObject>> ReadLibraryLayers(MinecraftVersion version)
+        => ReadLibraryLayers(version, null);
+
+    internal static IReadOnlyList<IReadOnlyList<JsonObject>> ReadLibraryLayers(MinecraftVersion version, LaunchProfile? profile)
     {
-        IReadOnlyList<JsonObject> entries = ReadLibraryEntries(version);
-        JsonObject data = MinecraftVersionReader.ReadVersionJson(version.Directory);
+        JsonObject data = profile?.Document(version) ?? MinecraftVersionReader.ReadVersionJson(version.Directory);
+        IReadOnlyList<JsonObject> entries = ReadLibraryEntries(version, data);
         if (!data.TryGetPropertyValue(MinecraftVersionConverter.MetadataKey, out JsonNode? marker))
             return [entries];
         if (marker is not JsonObject metadata || metadata["libraryLayers"] is not JsonArray sizes)
@@ -289,7 +292,8 @@ internal static class LibraryResolver
     internal static IReadOnlyList<string> GetWindowsNativeLibraryPaths(
         MinecraftVersion version,
         string minecraftRoot,
-        JavaInfo java)
+        JavaInfo java,
+        LaunchProfile? profile = null)
     {
         ArgumentNullException.ThrowIfNull(version);
         ArgumentNullException.ThrowIfNull(java);
@@ -298,7 +302,7 @@ internal static class LibraryResolver
         List<string> paths = [];
         HashSet<string> seen = new(PathSafety.Comparer);
 
-        foreach (JsonObject library in GetWindowsLibraryEntries(version, minecraftRoot))
+        foreach (JsonObject library in GetWindowsLibraryEntries(version, minecraftRoot, profile))
         {
             string? path =
                 GetWindowsNativeLibraryPath(library, minecraftRoot, java);
@@ -321,7 +325,8 @@ internal static class LibraryResolver
     // 取得完整继承链，并确认版本属于调用方指定的 Minecraft 根目录。
 internal static IReadOnlyList<MinecraftVersion> GetValidatedChain(
     MinecraftVersion version,
-    string minecraftRoot)
+    string minecraftRoot,
+    IReadOnlyList<MinecraftVersion>? versions = null)
 {
     ArgumentNullException.ThrowIfNull(version);
     ArgumentException.ThrowIfNullOrWhiteSpace(minecraftRoot);
@@ -330,8 +335,7 @@ internal static IReadOnlyList<MinecraftVersion> GetValidatedChain(
 
     MinecraftVersionReader reader = new();
 
-    IReadOnlyList<MinecraftVersion> versions =
-        reader.GetVersions(minecraftRoot);
+    versions ??= reader.GetVersions(minecraftRoot);
 
     // 现有方法已经检查缺失父版本、重名父版本和循环继承。
     return reader.GetInheritanceChain(version, versions);
@@ -382,17 +386,19 @@ private static string RequireVersionDirectory(
 // 当前版本优先，逐层补充没有被覆盖的父版本依赖。
 internal static IReadOnlyList<JsonObject> GetWindowsLibraryEntries(
     MinecraftVersion version,
-    string minecraftRoot)
+    string minecraftRoot,
+    LaunchProfile? profile = null)
 {
     IReadOnlyList<MinecraftVersion> chain =
-        GetValidatedChain(version, minecraftRoot);
+        profile?.Chain ?? GetValidatedChain(version, minecraftRoot);
 
     List<JsonObject> result = [];
 
     Dictionary<string, (int Level, int Index)> selected =
         new(StringComparer.Ordinal);
 
-    var layers = chain.SelectMany(ReadLibraryLayers).ToArray();
+    if (profile?.Libraries is { } cached) return cached;
+    var layers = chain.SelectMany(item => ReadLibraryLayers(item, profile)).ToArray();
     for (int level = 0; level < layers.Length; level++)
     {
         bool preferForgeOverrides = IsLegacyForgeLayer(layers[level]);
@@ -431,6 +437,7 @@ internal static IReadOnlyList<JsonObject> GetWindowsLibraryEntries(
         }
     }
 
+    if (profile != null) profile.Libraries = result;
     return result;
 }
 
@@ -507,9 +514,10 @@ internal static IReadOnlyList<JsonObject> GetWindowsLibraryEntries(
 // 启动时要求客户端文件已经存在。
 internal static string GetClientJarPath(
     MinecraftVersion version,
-    string minecraftRoot)
+    string minecraftRoot,
+    LaunchProfile? profile = null)
 {
-    var source = GetClientJarSource(version, minecraftRoot);
+    var source = GetClientJarSource(version, minecraftRoot, profile);
 
     return RequireClassPathFile(source.FilePath);
 }
@@ -518,18 +526,18 @@ internal static string GetClientJarPath(
 internal static (MinecraftVersion Owner, string FilePath)
     GetClientJarSource(
         MinecraftVersion version,
-        string minecraftRoot)
+        string minecraftRoot,
+        LaunchProfile? profile = null)
 {
     IReadOnlyList<MinecraftVersion> chain =
-        GetValidatedChain(version, minecraftRoot);
+        profile?.Chain ?? GetValidatedChain(version, minecraftRoot);
 
     MinecraftVersionReader reader = new();
 
     foreach (MinecraftVersion current in chain)
     {
         JsonObject data =
-            MinecraftVersionReader.ReadVersionJson(
-                current.Directory);
+            profile?.Document(current) ?? MinecraftVersionReader.ReadVersionJson(current.Directory);
 
         if (data.ContainsKey("jar"))
         {
@@ -540,7 +548,7 @@ internal static (MinecraftVersion Owner, string FilePath)
                     "版本 jar 字段必须是非空字符串。");
 
             MinecraftVersion owner =
-                reader.GetVersion(
+                profile?.Find(jarVersionId) ?? reader.GetVersion(
                     jarVersionId,
                     minecraftRoot);
 
@@ -631,7 +639,8 @@ private static string RequireClassPathFile(string path)
 
 internal static string GetWindowsClassPath(
     MinecraftVersion version,
-    string minecraftRoot)
+    string minecraftRoot,
+    LaunchProfile? profile = null)
 {
     if (!OperatingSystem.IsWindows())
         throw new PlatformNotSupportedException(
@@ -641,7 +650,7 @@ internal static string GetWindowsClassPath(
     HashSet<string> seen = new(PathSafety.Comparer);
 
     foreach (JsonObject library
-             in GetWindowsLibraryEntries(version, minecraftRoot))
+             in GetWindowsLibraryEntries(version, minecraftRoot, profile))
     {
         string? path = GetLibraryPath(library, minecraftRoot);
 
@@ -655,7 +664,7 @@ internal static string GetWindowsClassPath(
             paths.Add(path);
     }
 
-    string clientJar = GetClientJarPath(version, minecraftRoot);
+    string clientJar = GetClientJarPath(version, minecraftRoot, profile);
 
     if (seen.Add(clientJar))
         paths.Add(clientJar);
